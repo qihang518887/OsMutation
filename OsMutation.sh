@@ -94,16 +94,17 @@ function migrate_ssh(){
 }
 
 function migrate_network(){
-    local dev route4 route6 addr4 addr6 gw4 gw6 dns=/etc/resolv.conf
+    local dev route4 route6 ipv4 addr4 addr6 gw4 gw6 dns=/etc/resolv.conf
     route4=$(ip -4 route show default | sed -n 1p)
     route6=$(ip -6 route show default | sed -n 1p)
     dev=$(awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' <<< "${route4:-$route6}")
     [ -n "$dev" ] || { echo "No default network interface" >&2; return 1; }
 
-    addr4=$(ip -o -4 addr show dev "$dev" scope global | awk 'NR==1 {print $4}')
+    ipv4=$(ip -o -4 addr show dev "$dev" scope global) || return 1
+    read -r _ _ _ addr4 _ <<< "$ipv4"
     addr6=$(ip -o -6 addr show dev "$dev" scope global | awk '!/ dynamic / && /forever/ {print $4; exit}')
     if grep -Eqs "^[[:space:]]*iface[[:space:]]+$dev[[:space:]]+inet[[:space:]]+dhcp([[:space:]]|$)" /etc/network/interfaces /etc/network/interfaces.d/* ||
-       [[ $route4 == *" proto dhcp"* ]] || ip -o -4 addr show dev "$dev" scope global | grep -q " dynamic "; then
+       [[ $route4 == *" proto dhcp"* || $ipv4 == *" dynamic "* ]]; then
         addr4=dhcp
     fi
     [ -n "$addr4$addr6" ] || { echo "No usable address on $dev" >&2; return 1; }
@@ -118,10 +119,7 @@ function migrate_network(){
         elif [ -n "$addr4" ]; then
             echo "iface $dev inet static"
             echo "    address $addr4"
-            if [[ $gw4 && ( $addr4 == */32 || $route4 == *" onlink"* ) ]]; then
-                echo "    up ip route replace $gw4 dev $dev scope link"
-                echo "    up ip route replace default via $gw4 dev $dev"
-            elif [ -n "$gw4" ]; then
+            if [ -n "$gw4" ]; then
                 echo "    gateway $gw4"
             elif [ -n "$route4" ]; then
                 echo "    up ip route replace default dev $dev"
@@ -153,7 +151,8 @@ for entry in * .[!.]* ..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     rm -rf -- "./$entry"
 done
-cd /
+# Keep both mv paths on the same bind mount, avoiding a cross-mount copy.
+cd ./x
 set --
 for entry in * .[!.]* ..?*; do
     case "$entry" in dev|proc|sys|run|oldroot) continue ;; esac
@@ -173,7 +172,6 @@ function post_install(){
         apk add --no-cache openssh ifupdown-ng || return 1
         rc-update add sshd default || return 1
         rc-update add networking default || return 1
-        sed -i 's/--auto/-a/' /etc/init.d/networking || return 1
     else
         apt-get update || return 1
         local packages=(openssh-server ifupdown)
