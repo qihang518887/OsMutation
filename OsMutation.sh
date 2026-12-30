@@ -24,11 +24,15 @@ function print_help(){
 
 function read_virt_tech(){
     cttype=$(virt-what | sed -n 1p)
+    if [[ $cttype == "kvm" ]]; then
+        echo "Only LXC and OpenVZ containers are supported." >&2
+        exit 1
+    fi
     if [[ $cttype == "lxc" || $cttype == "openvz" ]]; then
         [[ $cttype == "lxc" ]] && echo -e '\e[1;33mYour container type: lxc\e[m' || echo -e '\e[1;33mYour container type: openvz\e[m'
     else
-        while [ "$cttype" != 'lxc' -a "$cttype" != 'openvz' -a "$cttype" != 'kvm' ] ; do
-            echo -ne "\e[1;33mplease input container type (lxc/openvz/kvm):\e[m"
+        while [ "$cttype" != 'lxc' -a "$cttype" != 'openvz' ] ; do
+            echo -ne "\e[1;33mplease input container type (lxc/openvz):\e[m"
             read cttype  < /dev/tty
         done
     fi
@@ -56,16 +60,16 @@ function install(){
 }
 
 function read_lxc_template(){
-    last_lxc_version=$(curl -Ls "https://api.github.com/repos/LloydAsp/OsMutation/releases/latest" | grep "LXC" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+    last_lxc_version=$(curl -Ls "https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest" | grep "LXC" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
     if [[ -n $last_lxc_version ]]; then
-        image_list=$(curl -Ls "https://api.github.com/repos/LloydAsp/OsMutation/releases/latest" | grep "LXC" | grep '"browser_download_url":' | sed -E 's/.*"([^"]+)".*/\1/')
+        image_list=$(curl -Ls "https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest" | grep "LXC" | grep '"browser_download_url":' | sed -E 's/.*"([^"]+)".*/\1/')
         if [ "$(uname -m)" == "aarch64" ] ; then
             image_list="$(echo "$image_list" | grep arm64)"
         else
             image_list="$(echo "$image_list" | grep -v arm64)"
         fi
 
-        os_list=$(echo "$image_list" | sed "s/https\:\/\/github.com\/LloydAsp\/OsMutation\/releases\/download\/${last_lxc_version}\///g" | sed "s/\.tar\.gz//g")
+        os_list=$(echo "$image_list" | sed "s/https\:\/\/github.com\/Misaka-blog\/OsMutation\/releases\/download\/${last_lxc_version}\///g" | sed "s/\.tar\.gz//g")
         echo "$os_list" | nl
 
         while [ -z "${os_index##*[!0-9]*}" ]; do
@@ -127,9 +131,6 @@ function download_rootfs(){
     elif [ "$cttype" == 'openvz' ] ; then
         #rootfs.tar.gz
         wget -qO- $download_link | tar -C /x -xzv
-    elif [ "$cttype" == 'kvm' ] ; then
-       echo "kvm is not supported by this script"
-       exit 1
     fi
 }
 
@@ -249,11 +250,6 @@ function main(){
         read_openvz_template
     elif [ "$cttype" == 'lxc' ] ; then
         read_lxc_template
-    elif [ "$cttype" == 'kvm' ] ; then
-        curl -qo OsMutationKvm.sh https://raw.githubusercontent.com/LloydAsp/OsMutation/main/OsMutationKvm.sh
-        chmod u+x OsMutationKvm.sh
-        ./OsMutationKvm.sh
-        exit 0
     fi
 
     echo -e '\e[1;32mdownloading template...\e[m'
