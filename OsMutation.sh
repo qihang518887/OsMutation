@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reinstall Any OpenVZ/LXC VPS to Debian/CentOS/Alpine
+# Reinstall Any OpenVZ/LXC VPS to Debian/Alpine
 # Author: Lloyd@nodeseek.com
 # WARNING: A fresh system will be installed and all old data will be wiped.
 # License: GPLv3; Partly based on https://gist.github.com/trimsj/c1fefd650b5f49ceb8f3efc1b6a1404d
@@ -15,7 +15,7 @@ function print_help(){
 		╚██████╔╝███████║██║ ╚═╝ ██║╚██████╔╝   ██║   ██║  ██║   ██║   ██║╚██████╔╝██║ ╚████║
 		 ╚═════╝ ╚══════╝╚═╝     ╚═╝ ╚═════╝    ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝ ╚═════╝ ╚═╝  ╚═══╝
                                                                                      
-		Reinstall Any OpenVZ/LXC VPS to Debian/CentOS/Alpine;
+		Reinstall Any OpenVZ/LXC VPS to Debian/Alpine;
 		[warning] A fresh system will be installed and all old data will be wiped!
 		Author: Lloyd@nodeseek.com
 	EOF
@@ -38,25 +38,19 @@ function read_virt_tech(){
     fi
 }
 
-function install(){
-    if [ -n "$(command -v apt)" ] ; then
-        cmd1="apt-get"
-        cmd2="apt-get install -y"
-    elif [ -n "$(command -v yum)" ] ; then
-        cmd1="yum"
-        cmd2="yum install -y"
-    elif [ -n "$(command -v dnf)" ] ; then
-        cmd1="dnf"
-        cmd2="dnf install -y"
-    elif [ -n "$(command -v apk)" ] ; then
-        cmd1="apk"
-        cmd2="apk add"
+function install_requirement(){
+    if command -v apk >/dev/null; then
+        apk add --no-cache curl wget xz tar virt-what iproute2
+    elif command -v apt-get >/dev/null; then
+        apt-get update && apt-get install -y curl wget xz-utils virt-what iproute2
+    elif command -v dnf >/dev/null; then
+        dnf install -y curl wget xz tar virt-what iproute
+    elif command -v yum >/dev/null; then
+        yum install -y curl wget xz tar virt-what iproute
     else
-        echo "Error: Not Supported Os"
-        exit 1
+        echo "Unsupported source package manager" >&2
+        return 1
     fi
-    $cmd1 update
-    $cmd2 "$@"
 }
 
 function read_lxc_template(){
@@ -71,10 +65,10 @@ function read_lxc_template(){
         echo "Experimental: LXC images on OpenVZ. Networking and SSH may fail after reboot."
     fi
     release=$(curl -fsSL https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest) || release=
-    image_list=$(printf '%s\n' "$release" | sed -nE 's@.*"browser_download_url":[[:space:]]*"(https://github\.com/Misaka-blog/OsMutation/releases/download/LXC-[^/]+/[^/]+-'"$arch"'\.tar\.gz)".*@\1@p')
+    image_list=$(printf '%s\n' "$release" | sed -nE 's@.*"browser_download_url":[[:space:]]*"(https://github\.com/Misaka-blog/OsMutation/releases/download/LXC-[^/]+/(alpine|debian)-[^/]+-'"$arch"'\.tar\.gz)".*@\1@p')
     if [[ -z $image_list && $cttype == lxc ]]; then
         image_list=$(wget -qO- https://images.linuxcontainers.org/meta/1.0/index-system |
-            awk -F';' -v arch="$arch" '$1 ~ /^(alpine|debian|centos)$/ && $3 == arch && $4 == "default" && $2 != "edge" {print "https://images.linuxcontainers.org" $NF "rootfs.tar.xz"}')
+            awk -F';' -v arch="$arch" '$1 ~ /^(alpine|debian)$/ && $3 == arch && $4 == "default" && $2 != "edge" {print "https://images.linuxcontainers.org" $NF "rootfs.tar.xz"}')
     fi
     if [[ -z $image_list ]]; then
         echo "No LXC images available for $arch. Aborting." >&2
@@ -93,107 +87,126 @@ function download_rootfs(){
     set -o pipefail
     cd / || return 1
     mkdir /x || return 1
-    wget -O- "$download_link" | tar -C /x -xJv
+    wget -O- "$download_link" | tar -C /x -xJ || return 1
+    [ -f /x/etc/alpine-release ] || [ -f /x/etc/debian_version ]
 }
 
-function migrate_configuration(){
-    # save root password and ssh directory
-    sed -i '/^root:/d' /x/etc/shadow
-    grep '^root:' /etc/shadow >> /x/etc/shadow
-    [ -d /root/.ssh ] && cp -a /root/.ssh /x/root/
+function migrate_ssh(){
+    local settings
+    # Debian sshd checks its privilege separation directory even for -T.
+    if [ -f /etc/debian_version ]; then mkdir -p /run/sshd || return 1; fi
+    settings=$(sshd -T | awk '
+        $1 == "port" { ports++ }
+        $1 == "permitrootlogin" { root++ }
+        $1 == "passwordauthentication" { password++ }
+        /^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|kbdinteractiveauthentication) / { print }
+        END { if (!ports || !root || !password) exit 1 }
+    ') || return 1
+    mkdir -p /x/etc/ssh/sshd_config.d || return 1
+    printf '%s\n' "$settings" > /x/etc/ssh/sshd_config.d/00-osmutation.conf || return 1
 
-    # save network configuration
-    dev=$(awk '$2 == 00000000 { print $1 }' /proc/net/route)
-    [ -d /x/etc/network/ ] || mkdir -p /x/etc/network/
-    ipaddr_with_mask=$(ip addr show dev $dev | sed -nE '/global/s/.*inet (.+) brd.*$/\1/p' | head -n 1)
-    hostname=$(hostname)
-    route_part="$(ip route show default 0.0.0.0/0 | sed -E 's/^(.*dev [^ ]+).*$/\1/')"
-    gateway_line="up ip route add $route_part"
-
-    # manual save network
-    if [ -f /etc/network/interfaces ] && grep static /etc/network/interfaces > /dev/null ; then
-        cp -rf /etc/network/interfaces /x/etc/network/interfaces
-    else
-        cat > /x/etc/network/interfaces <<- EOF
-			auto lo
-			iface lo inet loopback
-
-			auto $dev
-			iface $dev inet static
-			address $ipaddr_with_mask
-			$gateway_line
-
-			hostname $hostname
-		EOF
-    fi
-
-    rm /x/etc/resolv.conf
-	cat > /x/etc/resolv.conf <<- EOF
-		nameserver 8.8.8.8
-		nameserver 2001:4860:4860::8888
-	EOF
-}
-
-function install_requirement(){
-    # prevent no access on ipv6 only vps
-    ping -c 3 api.github.com || echo "nameserver 2a00:1098:2c::1"  >  /etc/resolv.conf 
-    
-    if [ -n "$(command -v apk)" ] ; then
-        install curl sed gawk wget gzip xz tar virt-what
-    else
-        install curl sed gawk wget gzip xz-utils virt-what
+    sed -i '/^root:/d' /x/etc/shadow || return 1
+    grep '^root:' /etc/shadow >> /x/etc/shadow || return 1
+    if [ -d /root/.ssh ]; then
+        cp -a /root/.ssh /x/root/ || return 1
     fi
 }
 
-function chroot_run(){
-    if grep -qi alpine /x/etc/issue; then
-        chroot "/x/" sh -c "[ -f /bin/bash ] || apk add bash"
+function migrate_network(){
+    local dev route4 route6 addr4 addr6 gw4 gw6 dns=/etc/resolv.conf
+    route4=$(ip -4 route show default | sed -n 1p)
+    route6=$(ip -6 route show default | sed -n 1p)
+    dev=$(awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' <<< "${route4:-$route6}")
+    [ -n "$dev" ] || { echo "No default network interface" >&2; return 1; }
+
+    addr4=$(ip -o -4 addr show dev "$dev" scope global | awk 'NR==1 {print $4}')
+    addr6=$(ip -o -6 addr show dev "$dev" scope global | awk '!/ dynamic / && /forever/ {print $4; exit}')
+    if grep -Eqs "^[[:space:]]*iface[[:space:]]+$dev[[:space:]]+inet[[:space:]]+dhcp([[:space:]]|$)" /etc/network/interfaces /etc/network/interfaces.d/* ||
+       [[ $route4 == *" proto dhcp"* ]] || ip -o -4 addr show dev "$dev" scope global | grep -q " dynamic "; then
+        addr4=dhcp
     fi
-    chroot "/x/" /bin/bash -c "$*"
+    [ -n "$addr4$addr6" ] || { echo "No usable address on $dev" >&2; return 1; }
+
+    gw4=$(awk '$2=="via" {print $3}' <<< "$route4")
+    gw6=$(awk '$2=="via" {print $3}' <<< "$route6")
+    mkdir -p /x/etc/network || return 1
+    {
+        printf 'auto lo\niface lo inet loopback\n\nauto %s\n' "$dev"
+        if [[ $addr4 == dhcp ]]; then
+            echo "iface $dev inet dhcp"
+        elif [ -n "$addr4" ]; then
+            echo "iface $dev inet static"
+            echo "    address $addr4"
+            if [[ $gw4 && ( $addr4 == */32 || $route4 == *" onlink"* ) ]]; then
+                echo "    up ip route replace $gw4 dev $dev scope link"
+                echo "    up ip route replace default via $gw4 dev $dev"
+            elif [ -n "$gw4" ]; then
+                echo "    gateway $gw4"
+            elif [ -n "$route4" ]; then
+                echo "    up ip route replace default dev $dev"
+            fi
+        fi
+        if [ -n "$addr6" ]; then
+            echo "iface $dev inet6 static"
+            echo "    address $addr6"
+            if [ -n "$gw6" ]; then echo "    gateway $gw6"; fi
+        fi
+    } > /x/etc/network/interfaces || return 1
+
+    # The source systemd-resolved stub will not be running in the new image.
+    if grep -Eq '^nameserver[[:space:]]+127\.0\.0\.53([[:space:]]|$)' "$dns" && [ -r /run/systemd/resolve/resolv.conf ]; then
+        dns=/run/systemd/resolve/resolv.conf
+    fi
+    rm -f /x/etc/resolv.conf && cp -L "$dns" /x/etc/resolv.conf
 }
 
 function replace_os(){
-    mkdir /x/oldroot
-    mount --bind / /x/oldroot
-    chroot_run 'cd /oldroot; '`
-        `'rm -rf $(ls /oldroot | grep -vE "(^dev|^proc|^sys|^run|^x)") ; '`
-        `'cd /; '`
-        `'mv -f $(ls / | grep -vE "(^dev|^proc|^sys|^run|^oldroot)") /oldroot'
-    umount /x/oldroot
+    local result=0
+    mkdir /x/oldroot || return 1
+    mount --bind / /x/oldroot || return 1
+    # Keep the target shell and its tools available until the final move.
+    chroot /x /bin/sh -e <<'SWAP' || result=$?
+cd /oldroot
+for entry in * .[!.]* ..?*; do
+    case "$entry" in dev|proc|sys|run|x) continue ;; esac
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    rm -rf -- "./$entry"
+done
+cd /
+set --
+for entry in * .[!.]* ..?*; do
+    case "$entry" in dev|proc|sys|run|oldroot) continue ;; esac
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    set -- "$@" "./$entry"
+done
+exec mv "$@" /oldroot/
+SWAP
+    hash -r
+    umount /x/oldroot || return 1
+    (( result == 0 )) || return "$result"
+    rmdir /x/oldroot && rm -rf /x
 }
 
 function post_install(){
-    export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
-    if grep -qi alpine /etc/issue; then
-        install openssh bash
-        rc-update add sshd default
-        rc-update add mdev sysinit
-        rc-update add devfs sysinit
-        if [ "$cttype" == 'lxc' ] ; then
-            apk add ifupdown-ng
-            rc-update add networking default
-            sed -i 's/--auto/-a/' /etc/init.d/networking # fix bug in networking script of lxc
+    if [ -f /etc/alpine-release ]; then
+        apk add --no-cache openssh ifupdown-ng || return 1
+        rc-update add sshd default || return 1
+        rc-update add networking default || return 1
+        sed -i 's/--auto/-a/' /etc/init.d/networking || return 1
+    else
+        apt-get update || return 1
+        local packages=(openssh-server ifupdown)
+        if grep -q ' inet dhcp$' /etc/network/interfaces; then packages+=(dhcpcd-base); fi
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}" || return 1
+        if [ -f /lib/systemd/system/systemd-networkd.service ]; then
+            systemctl --root=/ disable systemd-networkd.service || return 1
         fi
-    elif grep -qi debian /etc/issue; then
-        install ssh
-        if [ "$cttype" == 'lxc' ] ; then
-            install ifupdown
-            systemctl disable systemd-networkd.service
-        fi
-    elif grep -qi centos /etc/issue; then
-        install openssh
-        if [ "$cttype" == 'lxc' ] ; then
-            install ifupdown
-            systemctl disable systemd-networkd.service
-            # To-Do: Network service of CentOS need modify
-        fi
+        systemctl --root=/ enable networking.service ssh.service || return 1
     fi
-    echo PermitRootLogin yes >> /etc/ssh/sshd_config
-    rm -rf /x
     sync
     while [ "$reboot_ans" != 'yes' -a "$reboot_ans" != 'no' ] ; do
         echo -ne "\e[1;33mreboot now? (yes/no):\e[m"
-        read reboot_ans  < /dev/tty
+        read reboot_ans  < /dev/tty || return 1
     done
 
     if [ "$reboot_ans" == 'yes' ] ; then
@@ -202,18 +215,20 @@ function post_install(){
 }
 
 function main(){
+    export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
     print_help
     echo -e '\e[1;32minstall requirement...\e[m'
-    install_requirement
+    install_requirement || return 1
     read_virt_tech
     read_lxc_template || return 1
 
     echo -e '\e[1;32mdownloading template...\e[m'
     download_rootfs || return 1
     echo -e '\e[1;32mmigrating configuration\e[m'
-    migrate_configuration
+    migrate_ssh || return 1
+    migrate_network || return 1
     echo -e '\e[1;32mreplacing old files\e[m'
-    replace_os
+    replace_os || return 1
     echo -e '\e[1;32mpost processing...\e[m'
     post_install
 }
