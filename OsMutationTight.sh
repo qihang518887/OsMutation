@@ -60,75 +60,48 @@ function install(){
 }
 
 function read_lxc_template(){
-    last_lxc_version=$(curl -Ls "https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest" | grep "LXC" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-    if [[ -n $last_lxc_version ]]; then
-        image_list=$(curl -Ls "https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest" | grep "LXC" | grep '"browser_download_url":' | sed -E 's/.*"([^"]+)".*/\1/')
-
-        os_list=$(curl -Ls "https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest" | grep "LXC" | grep '"browser_download_url":' | sed -E 's/.*"([^"]+)".*/\1/' | sed "s/https\:\/\/github.com\/Misaka-blog\/OsMutation\/releases\/download\/${last_lxc_version}\///g" | sed "s/\.tar\.gz//g")
-        echo "$os_list" | nl
-
-        while [ -z "${os_index##*[!0-9]*}" ]; do
-            echo -ne "\e[1;33mplease select os (input number):\e[m"
-            read os_index
-        done
-
-        download_link=$(echo "$image_list" | head -n $os_index | tail -n 1)
-    else
-        server=http://images.linuxcontainers.org
-        path=$(wget -qO- ${server}/meta/1.0/index-system | \
-            grep -v edge | grep default | \
-            awk '-F;' '(( $1=="debian" || $1=="centos" || $1=="alpine") && ( $3=="amd64" || $3=="i386")) {print $NF}')
-
-        os_list=$( echo "$path" | sed -E 's%/images/(.*)/default/.*/%\1%g' | sed 's%/%-%g' )
-        echo "$os_list" | nl
-
-        while [ -z "${os_index##*[!0-9]*}" ]; do
-            echo -ne "\e[1;33mplease select os (input number):\e[m"
-            read os_index 
-        done
-
-        path=$( echo "$path" | head -n $os_index | tail -n 1)
-        os_selected=$(echo "$os_list" | head -n $os_index | tail -n 1 )
-        download_link=${server}/${path}/rootfs.tar.xz
+    local arch release image_list os_index
+    case $(uname -m) in
+        x86_64) arch=amd64 ;;
+        aarch64) arch=arm64 ;;
+        i?86) arch=i386 ;;
+        *) echo "Unsupported architecture" >&2; return 1 ;;
+    esac
+    if [[ $cttype == openvz ]]; then
+        echo "Experimental: LXC images on OpenVZ. Networking and SSH may fail after reboot."
     fi
-}
-
-function read_openvz_template(){
-    releasetag="v0.0.1"
-    os_list=$(wget -qO- "https://github.com/LloydAsp/OsMutation/releases/expanded_assets/v0.0.1" | \
-        sed -nE '/tar.gz/s/.*>([^<>]+)\.tar\.gz.*/\1/p' | \
-        grep -E "(debian)|(centos)|(alpine)" )
-    echo "$os_list" | nl
-
-    while [ -z "${os_index##*[!0-9]*}" ]; 
-    do
-        echo -n "please select os (input number):"
-        read os_index
+    release=$(curl -fsSL https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest) || release=
+    image_list=$(printf '%s\n' "$release" | sed -nE 's@.*"browser_download_url":[[:space:]]*"(https://github\.com/Misaka-blog/OsMutation/releases/download/LXC-[^/]+/[^/]+-'"$arch"'\.tar\.gz)".*@\1@p')
+    if [[ -z $image_list && $cttype == lxc ]]; then
+        image_list=$(wget -qO- https://images.linuxcontainers.org/meta/1.0/index-system |
+            awk -F';' -v arch="$arch" '$1 ~ /^(alpine|debian|centos)$/ && $3 == arch && $4 == "default" && $2 != "edge" {print "https://images.linuxcontainers.org" $NF "rootfs.tar.xz"}')
+    fi
+    if [[ -z $image_list ]]; then
+        echo "No LXC images available for $arch. Aborting." >&2
+        return 1
+    fi
+    printf '%s\n' "$image_list" | sed -E 's@.*/images/([^/]+)/([^/]+)/([^/]+)/.*@\1-\2-\3@; s@.*/@@; s/\.tar\.gz$//' | nl
+    while true; do
+        read -r -p "Please select OS (number): " os_index || return 1
+        [[ $os_index =~ ^[1-9][0-9]*$ ]] || continue
+        download_link=$(printf '%s\n' "$image_list" | sed -n "${os_index}p")
+        [[ -n $download_link ]] && break
     done
-
-    os_selected=$( echo "$os_list" | head -n $os_index | tail -n 1)
-    download_link="https://github.com/LloydAsp/OsMutation/releases/download/${releasetag}/${os_selected}.tar.gz"
 }
 
 function download_rootfs(){
-    cd /oldroot;
+    set -o pipefail
+    cd /oldroot || return 1
     rm -rf $(ls /oldroot | grep -vE "(^dev|^proc|^sys|^run|^x)") ;
-
-    if [ "$cttype" == 'lxc' ] ; then
-        #rootfs.tar.xz
-        wget -qO- $download_link | tar -C /oldroot -xJv --delay-directory-restore --exclude="dev" --exclude="proc" --exclude="run" --exclude="sys"
-    else
-        wget -qO- $download_link | tar -C /oldroot -xzv --delay-directory-restore --exclude="dev" --exclude="proc" --exclude="run" --exclude="sys"
-    fi
+    wget -O- "$download_link" | tar -C /oldroot -xJv --delay-directory-restore --exclude="dev" --exclude="proc" --exclude="run" --exclude="sys"
 }
-
 
 function migrate_configuration(){
     dest_os_dir="$1"
     # save root password and ssh directory
     sed -i '/^root:/d' "/$dest_os_dir/etc/shadow"
     grep '^root:' /etc/shadow >> "/$dest_os_dir/etc/shadow"
-    [ -d /root/.ssh ] && cp -a cp -a "/root/.ssh" "/$dest_os_dir/root/"
+    [ -d /root/.ssh ] && cp -a "/root/.ssh" "/$dest_os_dir/root/"
 
     # save network configuration
     dev=$(ip route get 8.8.8.8 | sed -n 's/.*dev \([^\ ]*\).*/\1/p' | head -n 1)
@@ -221,16 +194,10 @@ function main(){
     echo -e '\e[1;32minstall requirement...\e[m'
     install_requirement
     read_virt_tech
-
-    if [ "$cttype" == 'lxc' ] ; then
-        read_lxc_template
-    else
-        read_openvz_template
-    fi
-
+    read_lxc_template || return 1
 
     echo -e '\e[1;32mdownloading template...\e[m'
-    download_rootfs
+    download_rootfs || return 1
 
     echo -e '\e[1;32mmigrating configuration\e[m'
     migrate_configuration oldroot
@@ -256,9 +223,11 @@ function make_temp_os(){
 
     cp OsMutation.sh /x/
     mkdir /x/oldroot
-    mount --bind / /x/oldroot
+    mount --bind / /x/oldroot || return 1
     chroot_run env main=1 ./OsMutation.sh
-    umount /x/oldroot
+    local result=$?
+    umount /x/oldroot || return 1
+    [[ $result == 0 ]] || return "$result"
 
     echo -e '\e[1;32mpost processing...\e[m'
     post_install
@@ -267,7 +236,7 @@ function make_temp_os(){
 
 if [ -z "$main" ]; then
     make_temp_os 2>&1 | tee reinstall.log
-    exit 0
+    exit "${PIPESTATUS[0]}"
 fi
 
 main

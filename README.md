@@ -6,17 +6,18 @@ Reinstall Any OpenVZ/LXC VPS to Debian/CentOS/Alpine
 - Support reinstall to multiple operating systems
 
 ## Usage
+> **Destructive:** Back up your data and ensure console access first. OpenVZ 7 support with LXC images is experimental. Test the standard installer on a disposable container and verify networking and SSH after reboot.
 ```
-wget -qO OsMutation.sh https://raw.githubusercontent.com/LloydAsp/OsMutation/main/OsMutation.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
+wget -qO OsMutation.sh https://raw.githubusercontent.com/qihang518887/OsMutation/main/OsMutation.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
 ```
 or
 ```
-curl -so OsMutation.sh https://raw.githubusercontent.com/LloydAsp/OsMutation/main/OsMutation.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
+curl -fsSLo OsMutation.sh https://raw.githubusercontent.com/qihang518887/OsMutation/main/OsMutation.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
 ```
-for vps whose disk is small (less than 1GiB, experimental support)
+Tight mode (experimental, disks under 1 GiB) deletes the old system **before** downloading the target image. A failed download can leave the container unbootable.
 
 ```
-wget -qO OsMutation.sh https://raw.githubusercontent.com/LloydAsp/OsMutation/main/OsMutationTight.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
+wget -qO OsMutation.sh https://raw.githubusercontent.com/qihang518887/OsMutation/main/OsMutationTight.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
 ```
 
 [![asciicast](https://asciinema.org/a/582009.svg)](https://asciinema.org/a/582009)
@@ -32,7 +33,7 @@ Openvz and Lxc are typical container virtualization technologys. The host OS ker
 So if you want to replace the operating system, you can just replace the files in the container. That's it, simple and straightforward. Just pay attention to the order of action since there are some dependences of files.
 
 ## Template Sources
-LXC templates are directly downloaded from http://images.linuxcontainers.org, OpenVZ 7 templates are extracted from OpenVZ 7 official iso.
+Both installers use [Misaka-blog LXC releases](https://github.com/Misaka-blog/OsMutation/releases) for LXC and OpenVZ. The `.tar.gz` rootfs assets contain XZ data. If no matching image is available, OpenVZ stops; only LXC falls back to Linux Containers. Tight mode still boots a temporary Alpine environment from LloydAsp before selecting the target.
 
 ## Thanks To
 - Inspired by https://gist.github.com/trimsj/c1fefd650b5f49ceb8f3efc1b6a1404d
