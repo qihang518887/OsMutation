@@ -4,7 +4,7 @@ Replace the userspace of a fresh Linux container with Alpine or Debian. The host
 
 ## Standard installer
 
-**This deletes the old system.** Use a disposable VPS with provider console or reinstall access. Run as root. The installer prepares the image first, then replaces the old files before installing network and SSH packages. There is no rollback.
+**Selecting an image starts a destructive reinstall. The container reboots automatically on success, without another prompt.** Use a disposable VPS with provider console or reinstall access. Run as root. The installer prepares the image first, then replaces the old files before installing network and SSH packages. There is no rollback or local installation log. Capture terminal output if needed.
 
 ```
 wget -qO OsMutation.sh https://raw.githubusercontent.com/qihang518887/OsMutation/main/OsMutation.sh && chmod u+x OsMutation.sh && ./OsMutation.sh
@@ -15,6 +15,8 @@ curl -fsSLo OsMutation.sh https://raw.githubusercontent.com/qihang518887/OsMutat
 ```
 
 The standard installer targets direct root SSH access and a single network interface. It keeps the root password record and `/root/.ssh` (including any private keys), and writes the SSH ports and login settings to a server configuration snippet. SSH host keys may change. Keep the provider console open and test a new connection after reboot.
+
+**Switching to Alpine:** The default SSH server cannot verify a yescrypt root password. Test key-based root login before starting. With a yescrypt password, installation stops before download if there is no non-comment entry in `/root/.ssh/authorized_keys`. An entry does not prove that you can log in. Choose Debian to keep using that password.
 
 The standard installer rejects KVM and stops if `virt-what` fails or returns nothing. Other detected environments pass the check, but this does **not** establish compatibility. Use only on disposable containers. Full VMs such as Xen HVM or VMware can become unbootable because no kernel or bootloader is installed.
 

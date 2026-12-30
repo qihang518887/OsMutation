@@ -17,6 +17,7 @@ function print_help(){
                                                                                      
 		Reinstall a Linux container to Debian/Alpine;
 		[warning] A fresh system will be installed and all old data will be wiped!
+		Selecting an image starts installation. Success triggers an automatic reboot.
 		Author: Lloyd@nodeseek.com
 	EOF
     echo -ne "\e[m"
@@ -73,6 +74,14 @@ function read_lxc_template(){
 }
 
 function download_rootfs(){
+    # Alpine default musl-backed sshd cannot verify yescrypt passwords.
+    if [[ $download_link == */images/alpine/* ]] && grep -q '^root:\$y\$' /etc/shadow; then
+        echo "Warning: Alpine cannot use the current yescrypt root password. SSH key access is required." >&2
+        if ! grep -qs '^[[:space:]]*[^#[:space:]]' /root/.ssh/authorized_keys; then
+            echo "No root SSH key entry found. Add and test a key or choose Debian." >&2
+            return 1
+        fi
+    fi
     cd / || return 1
     mkdir /x || return 1
     wget -O- "$download_link" | tar -C /x -xJ || return 1
@@ -182,15 +191,7 @@ function post_install(){
         fi
         systemctl --root=/ enable networking.service ssh.service || return 1
     fi
-    sync
-    while [ "$reboot_ans" != 'yes' -a "$reboot_ans" != 'no' ] ; do
-        echo -ne "\e[1;33mreboot now? (yes/no):\e[m"
-        read reboot_ans  < /dev/tty || return 1
-    done
-
-    if [ "$reboot_ans" == 'yes' ] ; then
-        reboot -f
-    fi
+    sync && reboot -f
 }
 
 function main(){
@@ -213,5 +214,4 @@ function main(){
     post_install
 }
 
-main 2>&1 | tee reinstall.log
-exit "${PIPESTATUS[0]}"
+main
