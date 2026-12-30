@@ -50,7 +50,8 @@ function install_requirement(){
 }
 
 function read_lxc_template(){
-    local arch image_list os_index
+    local arch image_list image PS3="Please select OS (number): "
+    local -a paths
     case $(uname -m) in
         x86_64) arch=amd64 ;;
         aarch64) arch=arm64 ;;
@@ -63,14 +64,13 @@ function read_lxc_template(){
         echo "No LXC images available for $arch. Aborting." >&2
         return 1
     fi
-    printf '%s\n' "$image_list" | cut -d/ -f3-5 | tr / - | nl
-    while true; do
-        read -r -p "Please select OS (number): " os_index || return 1
-        [[ $os_index =~ ^[1-9][0-9]*$ ]] || continue
-        download_link=$(printf '%s\n' "$image_list" | sed -n "${os_index}p")
-        [[ -n $download_link ]] && break
+    mapfile -t paths <<< "$image_list"
+    select image in "${paths[@]}"; do
+        [[ -n $image ]] || continue
+        download_link="https://images.linuxcontainers.org${image}rootfs.tar.xz"
+        return 0
     done
-    download_link="https://images.linuxcontainers.org${download_link}rootfs.tar.xz"
+    return 1
 }
 
 function download_rootfs(){
