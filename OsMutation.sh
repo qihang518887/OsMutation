@@ -92,18 +92,11 @@ function download_rootfs(){
 }
 
 function migrate_ssh(){
-    local settings
     # Debian sshd checks its privilege separation directory even for -T.
     if [ -f /etc/debian_version ]; then mkdir -p /run/sshd || return 1; fi
-    settings=$(sshd -T | awk '
-        $1 == "port" { ports++ }
-        $1 == "permitrootlogin" { root++ }
-        $1 == "passwordauthentication" { password++ }
-        /^(port|permitrootlogin|passwordauthentication|pubkeyauthentication|kbdinteractiveauthentication) / { print }
-        END { if (!ports || !root || !password) exit 1 }
-    ') || return 1
     mkdir -p /x/etc/ssh/sshd_config.d || return 1
-    printf '%s\n' "$settings" > /x/etc/ssh/sshd_config.d/00-osmutation.conf || return 1
+    sshd -T | grep -E '^(port|permitrootlogin|passwordauthentication) ' \
+        > /x/etc/ssh/sshd_config.d/00-osmutation.conf || return 1
 
     sed -i '/^root:/d' /x/etc/shadow || return 1
     grep '^root:' /etc/shadow >> /x/etc/shadow || return 1
