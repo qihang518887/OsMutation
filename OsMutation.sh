@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reinstall Any OpenVZ/LXC VPS to Debian/Alpine
+# Reinstall a Linux container to Debian/Alpine
 # Author: Lloyd@nodeseek.com
 # WARNING: A fresh system will be installed and all old data will be wiped.
 # License: GPLv3; Partly based on https://gist.github.com/trimsj/c1fefd650b5f49ceb8f3efc1b6a1404d
@@ -15,38 +15,33 @@ function print_help(){
 		╚██████╔╝███████║██║ ╚═╝ ██║╚██████╔╝   ██║   ██║  ██║   ██║   ██║╚██████╔╝██║ ╚████║
 		 ╚═════╝ ╚══════╝╚═╝     ╚═╝ ╚═════╝    ╚═╝   ╚═╝  ╚═╝   ╚═╝   ╚═╝ ╚═════╝ ╚═╝  ╚═══╝
                                                                                      
-		Reinstall Any OpenVZ/LXC VPS to Debian/Alpine;
+		Reinstall a Linux container to Debian/Alpine;
 		[warning] A fresh system will be installed and all old data will be wiped!
 		Author: Lloyd@nodeseek.com
 	EOF
     echo -ne "\e[m"
 }
 
-function read_virt_tech(){
-    cttype=$(virt-what | sed -n 1p)
-    if [[ $cttype == "kvm" ]]; then
-        echo "Only LXC and OpenVZ containers are supported." >&2
-        exit 1
+function check_environment(){
+    local facts
+    facts=$(virt-what) || { echo "Virtualization detection failed." >&2; return 1; }
+    if [[ ! $facts =~ [^[:space:]] || $facts == *kvm* ]]; then
+        echo "KVM or unidentified environment. Aborting." >&2
+        return 1
     fi
-    if [[ $cttype == "lxc" || $cttype == "openvz" ]]; then
-        [[ $cttype == "lxc" ]] && echo -e '\e[1;33mYour container type: lxc\e[m' || echo -e '\e[1;33mYour container type: openvz\e[m'
-    else
-        while [ "$cttype" != 'lxc' -a "$cttype" != 'openvz' ] ; do
-            echo -ne "\e[1;33mplease input container type (lxc/openvz):\e[m"
-            read cttype  < /dev/tty
-        done
-    fi
+    echo "Virtualization: $facts"
+    echo "This replaces container userspace only. Do not proceed on a full VM."
 }
 
 function install_requirement(){
     if command -v apk >/dev/null; then
-        apk add --no-cache curl wget xz tar virt-what iproute2
+        apk add --no-cache wget xz tar virt-what iproute2
     elif command -v apt-get >/dev/null; then
-        apt-get update && apt-get install -y curl wget xz-utils virt-what iproute2
+        apt-get update && apt-get install -y wget xz-utils virt-what iproute2
     elif command -v dnf >/dev/null; then
-        dnf install -y curl wget xz tar virt-what iproute
+        dnf install -y wget xz tar virt-what iproute
     elif command -v yum >/dev/null; then
-        yum install -y curl wget xz tar virt-what iproute
+        yum install -y wget xz tar virt-what iproute
     else
         echo "Unsupported source package manager" >&2
         return 1
@@ -54,37 +49,30 @@ function install_requirement(){
 }
 
 function read_lxc_template(){
-    local arch release image_list os_index
+    local arch image_list os_index
     case $(uname -m) in
         x86_64) arch=amd64 ;;
         aarch64) arch=arm64 ;;
         i?86) arch=i386 ;;
         *) echo "Unsupported architecture" >&2; return 1 ;;
     esac
-    if [[ $cttype == openvz ]]; then
-        echo "Experimental: LXC images on OpenVZ. Networking and SSH may fail after reboot."
-    fi
-    release=$(curl -fsSL https://api.github.com/repos/Misaka-blog/OsMutation/releases/latest) || release=
-    image_list=$(printf '%s\n' "$release" | sed -nE 's@.*"browser_download_url":[[:space:]]*"(https://github\.com/Misaka-blog/OsMutation/releases/download/LXC-[^/]+/(alpine|debian)-[^/]+-'"$arch"'\.tar\.gz)".*@\1@p')
-    if [[ -z $image_list && $cttype == lxc ]]; then
-        image_list=$(wget -qO- https://images.linuxcontainers.org/meta/1.0/index-system |
-            awk -F';' -v arch="$arch" '$1 ~ /^(alpine|debian)$/ && $3 == arch && $4 == "default" && $2 != "edge" {print "https://images.linuxcontainers.org" $NF "rootfs.tar.xz"}')
-    fi
+    image_list=$(wget -nv -O- https://images.linuxcontainers.org/meta/1.0/index-system |
+        awk -F';' -v arch="$arch" '$1 ~ /^(alpine|debian)$/ && $3 == arch && $4 == "default" && $2 != "edge" {print $NF}') || return 1
     if [[ -z $image_list ]]; then
         echo "No LXC images available for $arch. Aborting." >&2
         return 1
     fi
-    printf '%s\n' "$image_list" | sed -E 's@.*/images/([^/]+)/([^/]+)/([^/]+)/.*@\1-\2-\3@; s@.*/@@; s/\.tar\.gz$//' | nl
+    printf '%s\n' "$image_list" | cut -d/ -f3-5 | tr / - | nl
     while true; do
         read -r -p "Please select OS (number): " os_index || return 1
         [[ $os_index =~ ^[1-9][0-9]*$ ]] || continue
         download_link=$(printf '%s\n' "$image_list" | sed -n "${os_index}p")
         [[ -n $download_link ]] && break
     done
+    download_link="https://images.linuxcontainers.org${download_link}rootfs.tar.xz"
 }
 
 function download_rootfs(){
-    set -o pipefail
     cd / || return 1
     mkdir /x || return 1
     wget -O- "$download_link" | tar -C /x -xJ || return 1
@@ -208,11 +196,12 @@ function post_install(){
 }
 
 function main(){
+    set -o pipefail
     export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
     print_help
     echo -e '\e[1;32minstall requirement...\e[m'
     install_requirement || return 1
-    read_virt_tech
+    check_environment || return 1
     read_lxc_template || return 1
 
     echo -e '\e[1;32mdownloading template...\e[m'
